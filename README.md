@@ -6,7 +6,8 @@ QGIS 3.34 or later.
 
 ## Use
 
-1. **Plugins > Manage and Install Plugins > Install from ZIP**, and choose `graticula-<version>.zip`.
+1. Download `graticula-<version>.zip` from [Releases](https://github.com/erdinckyildiz/graticula-qgis/releases). In QGIS,
+   **Plugins > Manage and Install Plugins > Install from ZIP** and choose it.
 2. In the **Browser** panel, right-click **Graticula** and choose **Sign In to a Server…**. Sign in with your browser, which
    also takes the accounts of an identity provider, or with a user name and password.
 3. The server shows your content, your groups, the organization and the services directory. Double-click a service or a
