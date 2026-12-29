@@ -1,18 +1,19 @@
-"""The plugin: a branch in the Browser panel, a menu under Web, and entries in the layers' own menus."""
+"""The plugin: a panel, a branch in the Browser panel, a menu under Web, and entries in the layers' own menus."""
 
 from __future__ import annotations
 
-from qgis.core import Qgis, QgsApplication, QgsMapLayerType, QgsMessageLog, QgsProject, QgsVectorTileLayer
+from qgis.core import Qgis, QgsApplication, QgsMapLayerType, QgsMessageLog, QgsProject, QgsSettings, QgsVectorTileLayer
 from qgis.gui import QgsGui
-from qgis.PyQt.QtCore import QTimer, QUrl
+from qgis.PyQt.QtCore import Qt, QTimer, QUrl
 from qgis.PyQt.QtGui import QDesktopServices, QIcon
 from qgis.PyQt.QtWidgets import QAction, QApplication, QDialog, QMessageBox, QPushButton
 
-from . import accounts, dialogs, layers, tree, work
+from . import accounts, dialogs, layers, panel, tree, work
 from .i18n import tr
 from .portal import PortalError
 
 MENU = "Graticula"
+CLOSED = "graticula/panel_closed"
 
 
 class GraticulaPlugin:
@@ -22,10 +23,25 @@ class GraticulaPlugin:
 
     def initGui(self) -> None:
         window = self.iface.mainWindow()
-        for text, run in ((tr("Sign In to a Server…"), self.sign_in), (tr("Publish a Layer…"), self.publish)):
-            action = QAction(QIcon(tree.LOGO), text, window)
+        self.panel, self.drop = panel.Panel(window, self), panel.Drop(self.add_row)
+        self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
+        # QGIS puts back its own panels before a plugin's is there, so this one is put back here.
+        window.restoreDockWidget(self.panel)
+        self.panel.setVisible(not QgsSettings().value(CLOSED, False, type=bool))
+        self.panel.toggleViewAction().toggled.connect(lambda shown: QgsSettings().setValue(CLOSED, not shown))
+        self.iface.registerCustomDropHandler(self.drop)
+        toggle = QAction(QIcon(tree.LOGO), tr("Graticula Panel"), window)
+        self.panel.setToggleVisibilityAction(toggle)
+        self.iface.addPluginToWebMenu(MENU, toggle)
+        self.iface.addWebToolBarIcon(toggle)
+        self.actions.append(toggle)
+        for text, run, icon in ((tr("Publish a Layer…"), self.publish, "mActionSharingExport.svg"), (tr("Sign In to a Server…"), self.sign_in, "")):
+            action = QAction(QgsApplication.getThemeIcon(icon) if icon else QIcon(tree.LOGO), text, window)
             action.triggered.connect(lambda _checked=False, run=run: run())
+            action.setToolTip(f"{MENU}: {text}")
             self.iface.addPluginToWebMenu(MENU, action)
+            if icon:
+                self.iface.addWebToolBarIcon(action)
             self.actions.append(action)
         for text, run in ((tr("Publish to Graticula…"), lambda: self.publish(self.iface.activeLayer())),
                           (tr("Save the Symbols to the Server"), self.save_symbols)):
@@ -40,10 +56,14 @@ class GraticulaPlugin:
 
     def unload(self) -> None:
         QgsProject.instance().legendLayersAdded.disconnect(self.added)
+        self.iface.unregisterCustomDropHandler(self.drop)
+        self.iface.removeDockWidget(self.panel)
+        self.panel.deleteLater()
         QgsGui.dataItemGuiProviderRegistry().removeProvider(self.menus)
         QgsApplication.dataItemProviderRegistry().removeProvider(self.provider)
         for action in self.actions:
             self.iface.removePluginWebMenu(MENU, action)
+            self.iface.removeWebToolBarIcon(action)
             self.iface.removeCustomActionForLayerType(action)
         self.actions.clear()
 
@@ -73,7 +93,8 @@ class GraticulaPlugin:
             return
         self.say(str(error) if isinstance(error, PortalError) else f"{type(error).__name__}: {error}", level=Qgis.MessageLevel.Critical)
 
-    def refresh(self) -> None:
+    def refresh(self, server: str = "") -> None:
+        self.panel.servers(server)
         self.iface.reloadConnections()
         if self.provider.root is not None:
             try:
@@ -86,8 +107,10 @@ class GraticulaPlugin:
         dialog = dialogs.SignIn(self.iface.mainWindow(), server)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        self.refresh()
-        self.say(tr("You are signed in. The server is under Graticula in the Browser panel."))
+        server = dialog.signed_in
+        self.refresh(server)
+        self.panel.setUserVisible(True)
+        self.say(tr("You are signed in to {server}.", server=server.split("://")[1]))
         return True
 
     def sign_out(self, server: str) -> None:
@@ -104,14 +127,22 @@ class GraticulaPlugin:
     def copy(self, text: str) -> None:
         QApplication.clipboard().setText(text)
 
+    def show(self, server: str = "") -> None:
+        self.panel.setUserVisible(True)
+        self.panel.servers(server)
+
     # -- the map ----------------------------------------------------------------------------
     def add(self, item) -> None:
         """Adds every layer of a feature service, in a group when there is more than one."""
-        self._add(item.server, item.url, item.name(), item.kind)
+        self.add_service(item.server, item.url, item.name(), item.kind)
 
-    def _add(self, server: str, url: str, name: str, kind: str = "Feature Service") -> None:
+    def add_row(self, about: dict) -> None:
+        """Adds a row of the panel: a service, or one layer of it."""
+        self.add_service(about["server"], about["url"], about.get("title") or about["url"].split("/")[-2], about["type"], about.get("layer"))
+
+    def add_service(self, server: str, url: str, name: str, kind: str = "Feature Service", only: int | None = None) -> None:
         try:
-            made = layers.make(url, name, kind, accounts.portal(server))
+            made = layers.make(url, name, kind, accounts.portal(server), only)
         except PortalError as e:
             self.failed(e, server)
             return
@@ -161,7 +192,7 @@ class GraticulaPlugin:
                 return
             self.refresh()
             self.say(tr("{title} is published, with {n} features.", title=made["title"], n=made["count"]), made,
-                     button=(tr("Add to Map"), lambda: self._add(server, made["url"], made["title"])))
+                     button=(tr("Add to Map"), lambda: self.add_service(server, made["url"], made["title"])))
 
         work.start(tr("Publishing {name}", name=title), work.publish(accounts.portal(server), source, title, folder, access, drawing), done)
 
@@ -212,7 +243,7 @@ class GraticulaPlugin:
         layer = self.iface.activeLayer()
         found = layers.service_of(layer) if layer else None
         if not found:
-            self.say(tr("This layer is not from a server you are signed in to. Publish it, or use the server layer's menu in the Browser."),
+            self.say(tr("This layer is not from a server you are signed in to. Publish it, or use the server layer's menu in the Graticula panel."),
                      level=Qgis.MessageLevel.Info)
             return
         self.paint(*found, layer.name(), layer)

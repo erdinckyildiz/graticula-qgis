@@ -9,7 +9,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBo
 
 from . import accounts, data, work
 from .i18n import tr
-from .portal import PortalError
+from .portal import PortalError, normalize
 
 ACCESS = (("Only me", "private"), ("My organization", "org"), ("Everyone", "public"))
 F = QgsMapLayerProxyModel.Filter
@@ -57,6 +57,10 @@ class SignIn(QDialog):
         buttons = QDialogButtonBox(Button.Cancel)
         buttons.rejected.connect(self.reject)
         box.addWidget(buttons)
+
+    @property
+    def signed_in(self) -> str:
+        return normalize(self.server.text())
 
     def _run(self, words: str, job) -> None:
         if self.busy:
@@ -189,7 +193,7 @@ class Publish(_Send):
             except RuntimeError:
                 pass  # the window was closed first
 
-        work.start(tr("Reading your folders"), lambda _say, _feedback: accounts.portal(asked).folders(), done)
+        work.start(tr("Reading your folders"), lambda _say, _feedback: accounts.portal(asked).folders(), done, hidden=True)
 
     def accept(self) -> None:
         if not self.title.text().strip():

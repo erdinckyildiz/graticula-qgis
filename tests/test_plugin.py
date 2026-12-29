@@ -23,7 +23,7 @@ app = QgsApplication([], True)
 app.initQgis()
 
 import words
-from graticula import data, layers, portal, symbols
+from graticula import data, layers, portal, search, symbols
 
 
 def layer(kind="Point", rows=(), shape="Point(30 40)", more=""):
@@ -183,6 +183,42 @@ class Drawing(unittest.TestCase):
         self.assertEqual(symbols.renamed(drawing, {"Ad": "ad"})[0]["labelingInfo"][0]["labelExpression"], "[ad]")
         there, notes = symbols.renamed(drawing, {})
         self.assertEqual((there["labelingInfo"], notes), ([], ["labels by a field the server does not have"]))
+
+
+class Searching(unittest.TestCase):
+    def test_plain_words(self):
+        self.assertEqual(search.terms("  tren  hatt* "), "tren hatt*")
+        self.assertEqual(search.terms('"tren yolu" -taslak'), '"tren yolu" -taslak')
+
+    def test_what_would_spoil_a_query_is_left_out(self):
+        for typed, asked in (('yok"', "yok"), ("(yok", "yok"), ("a:b", "a b"), ("-", ""), ('""', ""), ("(a OR", "a OR")):
+            self.assertEqual(search.terms(typed), asked, typed)
+
+    def test_a_query_goes_as_it_is(self):
+        self.assertEqual(search.terms("owner:ada OR tags:yol"), "(owner:ada OR tags:yol)")
+
+    def test_the_letters_i(self):
+        for typed in ("istanbul", "İstanbul", "ıstanbul", "ISTANBUL"):
+            ways = search.terms(typed).strip("()").split(" OR ")
+            self.assertIn(typed, ways)
+            self.assertIn("istanbul", [w.lower() for w in ways], typed)
+        self.assertIn("İstanbul", search.terms("istanbul"))
+
+    def test_a_listing_says_what_it_left_out(self):
+        one = portal.Portal("https://a.b", "", "ada")
+        item = {"type": "Map Service", "url": "https://a.b/x/MapServer"}
+        one.ask = lambda _path, q: {"results": [item] * q["num"], "total": 2345, "nextStart": q["start"] + q["num"]}
+        got, unread = one.search()
+        self.assertEqual((len(got), unread), (portal.MOST, 2345 - portal.MOST))
+        one.ask = lambda _path, q: {"results": [item] * 3, "total": 3, "nextStart": -1}
+        self.assertEqual((len(one.search()[0]), one.search()[1]), (3, 0))
+
+    def test_where_to_look(self):
+        ask = lambda place, owner="", kind="": search.query("", place, kind, owner, "ada", ["g1", "g2"], "o1")
+        self.assertTrue(ask(search.MINE, "bora").endswith(') owner:"ada"'))
+        self.assertTrue(ask(search.GROUPS).endswith('(group:"g1" OR group:"g2")'))
+        self.assertTrue(ask(search.ORGANIZATION, "bo").endswith('orgid:"o1" owner:bo*'))
+        self.assertEqual(ask(search.ALL, "ada b", "Map Service"), '(type:"Map Service") owner:"ada b"')
 
 
 class Words(unittest.TestCase):

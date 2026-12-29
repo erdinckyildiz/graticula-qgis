@@ -21,8 +21,9 @@ _running: set[QgsTask] = set()
 class Work(QgsTask):
     """Runs `job(say, feedback)` beside the window, then `done(result, error)` in it."""
 
-    def __init__(self, title: str, job: Callable, done: Callable) -> None:
-        super().__init__(title)
+    def __init__(self, title: str, job: Callable, done: Callable, hidden: bool) -> None:
+        flags = QgsTask.Flag.CanCancel | (QgsTask.Flag.Hidden | QgsTask.Flag.Silent if hidden else QgsTask.Flag.CanCancel)
+        super().__init__(title, flags)
         self._title, self._job, self._done, self._feedback = title, job, done, QgsFeedback()
         self._result, self._error = None, None
 
@@ -47,8 +48,9 @@ class Work(QgsTask):
         self._done(self._result, self._error)
 
 
-def start(title: str, job: Callable, done: Callable) -> Work:
-    task = Work(title, job, done)
+def start(title: str, job: Callable, done: Callable, hidden: bool = False) -> Work:
+    """Starts a job; a hidden one is over in a moment and is not shown among QGIS's tasks."""
+    task = Work(title, job, done, hidden)
     _running.add(task)  # a task that only the manager holds loses its Python half
     QgsApplication.taskManager().addTask(task)
     return task

@@ -61,12 +61,12 @@ def service_of(layer) -> tuple[str, str] | None:
     return next(((s["url"], url) for s in accounts.servers() if url.startswith(s["url"] + "/")), None)
 
 
-def make(url: str, name: str, kind: str, portal: Portal) -> list:
-    """The map layers of a whole service: one for each layer of a feature service, one for any other."""
+def make(url: str, name: str, kind: str, portal: Portal, only: int | None = None) -> list:
+    """The map layers of a service: one for each layer of a feature service, or for `only` that one, and one for any other."""
     if kind == "Feature Service":
         about = portal.ask(url)
         return [QgsVectorLayer(features(f"{url}/{one['id']}", portal.authcfg, about.get("spatialReference")), one["name"], FEATURES)
-                for one in sublayers(about)]
+                for one in sublayers(about) if only in (None, one["id"])]
     if kind == "Vector Tile Service":
         return [QgsVectorTileLayer(tiles(url, portal.authcfg), name)]
     return [QgsRasterLayer(images(url, portal.authcfg), name, IMAGES)]

@@ -76,32 +76,87 @@ _window = _Window()
 LONGEST = 300
 
 
-def _signed(request: QNetworkRequest, authcfg: str, feedback) -> tuple[bool, QNetworkRequest]:
-    """The request with the sign-in on it, always put there in the window's thread.
+class _Exchange:
+    """One request, always made in the window's thread, whoever waits for it.
 
-    QGIS may ask for its master password or renew the sign-in here, and it holds Python's lock while it does. In another
-    thread that would stop the window, which needs the lock to show the question.
+    In another thread QGIS can wait for the window while it holds Python's lock: to renew a sign-in, to ask for the master
+    password, or only to start a request. The window needs that lock, so the two would wait for each other for ever.
     """
-    manager = QgsApplication.authManager()
-    if QThread.currentThread() == _window.thread():
-        return manager.updateNetworkRequest(request, authcfg)
-    box: list = []
-    done = threading.Event()
 
-    def job() -> None:
+    def __init__(self, request: QNetworkRequest, authcfg: str, body: bytes | None, wait: float, sent) -> None:
+        self.request, self.authcfg, self.body, self.wait, self.sent = request, authcfg, body, wait, sent
+        self.done, self.loop, self.reply, self.given_up = threading.Event(), None, None, False
+        self.refused, self.status, self.answer, self.problem, self.words = False, None, b"", None, ""
+
+    def begin(self) -> None:
         try:
-            box.append(manager.updateNetworkRequest(request, authcfg))
-        finally:
-            done.set()
+            self._begin()
+        except BaseException as e:  # noqa: BLE001 - whoever waits has to hear of it
+            self.words = str(e)
+            self.end()
 
-    _window.asked.emit(job)
-    end = time.monotonic() + LONGEST
-    while not done.wait(0.1):
-        if feedback and feedback.isCanceled():
-            raise PortalError(tr("Cancelled."))
-        if time.monotonic() > end:
-            break
-    return box[0] if box else (False, request)
+    def _begin(self) -> None:
+        if self.given_up:
+            self.end()
+            return
+        manager, request = QgsApplication.authManager(), self.request
+        if self.authcfg:
+            ok, request = manager.updateNetworkRequest(request, self.authcfg)
+            if not ok or self.given_up:
+                self.refused = not ok
+                self.end()
+                return
+        network = QgsNetworkAccessManager.instance()
+        self.reply = network.get(request) if self.body is None else network.post(request, QByteArray(self.body))
+        self.body = None
+        if self.authcfg:
+            manager.updateNetworkReply(self.reply, self.authcfg)
+        # QGIS stops a request that is silent for a minute, and a large layer is written in one longer silence.
+        timer = self.reply.findChild(QTimer, "timeoutTimer")
+        if timer:
+            timer.setInterval(int(self.wait * 1000))
+        if self.sent:
+            self.reply.uploadProgress.connect(lambda done, total: self.sent(done / total) if total > 0 else None)
+        self.reply.finished.connect(self.finished)
+        if self.reply.isFinished():
+            self.finished()
+
+    def finished(self) -> None:
+        reply, self.reply = self.reply, None
+        if reply is None:
+            return
+        self.status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        self.answer, self.problem, self.words = bytes(reply.readAll()), reply.error(), reply.errorString()
+        reply.deleteLater()
+        self.end()
+
+    def end(self) -> None:
+        self.done.set()
+        if self.loop:
+            self.loop.quit()
+
+    def abort(self) -> None:
+        self.given_up = True
+        if self.reply:
+            self.reply.abort()
+
+    def run(self, feedback) -> None:
+        """Returns when it is over, however it ended."""
+        if QThread.currentThread() == _window.thread():
+            if feedback:
+                feedback.canceled.connect(self.abort)
+            self.begin()
+            if not self.done.is_set():
+                self.loop = QEventLoop()
+                self.loop.exec()
+            return
+        _window.asked.emit(self.begin)
+        end = time.monotonic() + LONGEST + self.wait
+        while not self.done.wait(0.1):
+            if feedback and feedback.isCanceled() or time.monotonic() > end:
+                self.given_up = True
+                _window.asked.emit(self.abort)
+                return
 
 
 def send(url: str, authcfg: str = "", body: bytes | None = None, kind: str = "", wait: float = 30, feedback=None,
@@ -117,35 +172,16 @@ def send(url: str, authcfg: str = "", body: bytes | None = None, kind: str = "",
     request.setRawHeader(b"Accept", b"application/json")
     if kind:
         request.setRawHeader(b"Content-Type", kind.encode())
-    manager = QgsApplication.authManager()
-    if authcfg:
-        ok, request = _signed(request, authcfg, feedback)
-        if not ok:
-            raise PortalError(tr("You are not signed in to {server}.", server=urlsplit(url).hostname), 401)
-    network = QgsNetworkAccessManager.instance()
-    reply = network.get(request) if body is None else network.post(request, QByteArray(body))
-    if authcfg:
-        manager.updateNetworkReply(reply, authcfg)
-    # QGIS stops a request that is silent for a minute, and a large layer is written in one longer silence.
-    timer = reply.findChild(QTimer, "timeoutTimer")
-    if timer:
-        timer.setInterval(int(wait * 1000))
-    loop = QEventLoop()
-    reply.finished.connect(loop.quit)
-    if sent:
-        reply.uploadProgress.connect(lambda done, total: sent(done / total) if total > 0 else None)
-    if feedback:
-        feedback.canceled.connect(reply.abort)
-    if not reply.isFinished():
-        loop.exec()
-    status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-    answer, problem, words = bytes(reply.readAll()), reply.error(), reply.errorString()
-    reply.deleteLater()
+    one = _Exchange(request, authcfg, body, wait, sent)
+    one.run(feedback)
     if feedback and feedback.isCanceled():
         raise PortalError(tr("Cancelled."))
-    if status is None or (problem != QNetworkReply.NetworkError.NoError and int(status) < 400):
-        raise PortalError(tr("{server} could not be reached: {why}", server=urlsplit(url).hostname, why=words))
-    return int(status), answer
+    server = urlsplit(url).hostname
+    if one.refused:
+        raise PortalError(tr("You are not signed in to {server}.", server=server), 401)
+    if one.status is None or (one.problem != QNetworkReply.NetworkError.NoError and int(one.status) < 400):
+        raise PortalError(tr("{server} could not be reached: {why}", server=server, why=one.words))
+    return int(one.status), one.answer
 
 
 class Portal:
@@ -189,15 +225,17 @@ class Portal:
         return send(f"{self.base}/sharing/rest/oauth2/authorize?{urlencode(query)}")[0] < 400
 
     # -- content ----------------------------------------------------------------------------
-    def _pages(self, path: str, key: str, query: dict) -> list[dict]:
+    def _pages(self, path: str, key: str, query: dict) -> tuple[list[dict], int]:
+        """The services of a listing, and how many of its items were not read."""
         out: list[dict] = []
-        start = 1
+        start, total = 1, 0
         while start > 0 and len(out) < MOST:
             page = self.ask(path, {**query, "start": start, "num": PAGE})
             got = page.get(key) or []
             out += got
+            total = int(page.get("total") or 0)
             start = int(page.get("nextStart") or -1) if got else -1
-        return out
+        return services_only(out), max(0, total - len(out)) if start > 0 else 0
 
     @property
     def mine(self) -> str:
@@ -207,15 +245,15 @@ class Portal:
         """[(id, title)] of the user's folders."""
         return [(f["id"], f["title"]) for f in self.ask(self.mine, {"start": 1, "num": 1}).get("folders") or []]
 
-    def content(self, folder: str = "") -> list[dict]:
-        return services_only(self._pages(self.mine + (f"/{folder}" if folder else ""), "items", {}))
+    def content(self, folder: str = "") -> tuple[list[dict], int]:
+        return self._pages(self.mine + (f"/{folder}" if folder else ""), "items", {})
 
     def groups(self) -> list[tuple[str, str]]:
         return [(g["id"], g["title"]) for g in self.ask("/sharing/rest/community/self").get("groups") or []]
 
-    def search(self, words: str = "") -> list[dict]:
+    def search(self, words: str = "") -> tuple[list[dict], int]:
         types = " OR ".join(f'type:"{t}"' for t in SERVICE_TYPES)
-        return services_only(self._pages("/sharing/rest/search", "results", {"q": f"({types}) {words}".strip()}))
+        return self._pages("/sharing/rest/search", "results", {"q": f"({types}) {words}".strip()})
 
     def directory(self, folder: str = "") -> tuple[list[str], list[dict]]:
         """The services directory: its folders, and the services in this one as {"title", "type", "url"}."""

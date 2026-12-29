@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent / "graticula"
 #: Texts that reach tr() through a name: every string in these places counts.
-TABLES = {"STEPS", "ACCESS"}
+TABLES = {"STEPS", "ACCESS", "PLACES", "KINDS", "SORTS", "SEEN"}
 
 
 def texts() -> set[str]:
@@ -22,9 +22,9 @@ def texts() -> set[str]:
                 if name in ("tr", "note") or (name == "append" and plain):
                     found |= {n.value for n in ast.walk(node.args[0]) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in TABLES:
-                found |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant) and " " in str(n.value) or
-                          isinstance(n, ast.Constant) and str(n.value).endswith(("…",)) or isinstance(n, ast.Constant) and n.value == "Everyone"}
-    return {t for t in found if len(t) > 3 and t not in ("pointCluster", "pointDisplacement", "mergedFeatureRenderer")}
+                found |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant) and str(n.value)[:1].isupper() and
+                          not str(n.value).endswith(" Service")}
+    return {t for t in found if len(t) > 3 and t not in ("access", "pointCluster", "pointDisplacement", "mergedFeatureRenderer")}
 
 
 if __name__ == "__main__":

@@ -1,23 +1,27 @@
 # Graticula for QGIS
 
-A [QGIS](https://qgis.org) plugin: browse a [Graticula](https://graticula.com) server's services in the Browser panel, add
-them to the map, publish a layer with its symbols and labels, and update a layer that is already on the server. It needs
-QGIS 3.34 or later.
+A [QGIS](https://qgis.org) plugin: browse a [Graticula](https://graticula.com) server's content, groups and organization in
+one panel, search them, add services to the map, publish a layer with its symbols and labels, and update a layer that is
+already on the server. It needs QGIS 3.34 or later.
 
 ## Use
 
 1. Download `graticula-<version>.zip` from [Releases](https://github.com/erdinckyildiz/graticula-qgis/releases). In QGIS,
    **Plugins > Manage and Install Plugins > Install from ZIP** and choose it.
-2. In the **Browser** panel, right-click **Graticula** and choose **Sign In to a Server…**. Sign in with your browser, which
-   also takes the accounts of an identity provider, or with a user name and password.
-3. The server shows your content, your groups, the organization and the services directory. Double-click a service or a
-   layer to add it, or drag a layer onto the map.
-4. To publish, right-click a layer in the **Layers** panel: **Graticula > Publish to Graticula…**. Publishing runs in the
-   background and you can cancel it in the task manager.
-5. To change a layer that is on the server, right-click it in the Browser: **Update from a Map Layer…** writes features into
-   it, and **Take the Symbols of a Map Layer…** gives it new symbols.
-6. A layer that you added from the server can be restyled here and saved back: right-click it in the **Layers** panel,
+2. Open the **Graticula** panel: **Web > Graticula > Graticula Panel**, or its button on the Web toolbar. Sign in with your
+   browser, which also takes the accounts of an identity provider, or with a user name and password.
+3. The panel shows **My Content**, **My Groups**, the **Organization** and **Everything** you can open. Open a folder, a group
+   or a service to see what is in it. Double-click a service or a layer to add it, or drag it onto the map.
+4. Type to search in the place that is open. The filter button narrows by kind and owner, and sets the order. You see only
+   what your account may open.
+5. To publish, choose **Publish a Layer…** in the panel, or right-click a layer in the **Layers** panel:
+   **Graticula > Publish to Graticula…**. Publishing runs in the background and you can cancel it in the task manager.
+6. To change a layer that is on the server, open its service in the panel and right-click the layer:
+   **Update from a Map Layer…** writes features into it, and **Take the Symbols of a Map Layer…** gives it new symbols.
+7. A layer that you added from the server can be restyled here and saved back: right-click it in the **Layers** panel,
    **Graticula > Save the Symbols to the Server**.
+
+The servers are also in QGIS's **Browser** panel, with the services directory.
 
 ## Updating a layer
 
