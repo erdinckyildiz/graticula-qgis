@@ -1,0 +1,20 @@
+[general]
+name=Graticula
+description=Browse a Graticula server's services, add them to the map, and publish and update layers.
+about=Puts a Graticula server in the Browser panel: your content, your groups, the organization and the services directory. Feature, map, image and vector tile services open directly, also those that are not public, with the sign-in kept in QGIS's own authentication database. Publishes a layer with its symbols and labels, updates a layer that is already on the server, and gives a published layer new symbols.
+version=0.1.0
+qgisMinimumVersion=3.34
+qgisMaximumVersion=4.99
+supportsQt6=True
+author=Erdinç Yıldız
+email=
+homepage=https://graticula.com
+tracker=
+repository=
+tags=graticula,arcgis,feature service,publish,server,web
+category=Web
+icon=icon.svg
+experimental=True
+deprecated=False
+hasProcessingProvider=no
+server=False
