@@ -133,7 +133,8 @@ def _of_service(service: Service) -> list:
 
 def offers(do, server: str, item: dict, url: str, name: str, layer: bool) -> list[tuple]:
     """What a service's menu offers here and in the panel; `layer` is for one layer of a feature service."""
-    made = [(tr("Update from a Map Layer…"), lambda: do.update(server, url, name)),
+    made = [(tr("Overwrite…"), lambda: do.overwrite(server, url, name))] if layer or item["type"] == "Feature Service" else []
+    made += [(tr("Update from a Map Layer…"), lambda: do.update(server, url, name)),
             (tr("Take the Symbols of a Map Layer…"), lambda: do.draw(server, url, name))] if layer else []
     made.append((tr("Copy the Address"), lambda: do.copy(url)))
     if item.get("id"):

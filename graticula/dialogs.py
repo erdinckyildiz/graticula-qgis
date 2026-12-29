@@ -155,6 +155,7 @@ class _Send(QDialog):
 class Publish(_Send):
     def __init__(self, parent, layer=None, server: str = "") -> None:
         super().__init__(parent, tr("Publish a Layer"), tr("Publish"), layer)
+        self.over: tuple[str, dict] | None = None  # the layer to overwrite instead, when the title is that of one
         self.server = QComboBox()
         for s in accounts.servers():
             self.server.addItem(f"{s['url'].split('://')[1]} ({s['user']})", s["url"])
@@ -196,9 +197,35 @@ class Publish(_Send):
         work.start(tr("Reading your folders"), lambda _say, _feedback: accounts.portal(asked).folders(), done, hidden=True)
 
     def accept(self) -> None:
-        if not self.title.text().strip():
+        title = self.title.text().strip()
+        if not title:
             self.said.setText(tr("Give the layer a title."))
             return
+        name = data.service_name(title)
+        portal = accounts.portal(self.server.currentData())
+        self.setEnabled(False)
+        try:
+            taken = portal.taken(name)
+            about = portal.ask(taken[0] + "/0", wait=15) if taken and taken[1] == portal.user else {}
+        except PortalError as e:
+            self.said.setText(str(e))
+            return
+        finally:
+            self.setEnabled(True)
+        if taken:
+            if taken[1] != portal.user:
+                self.said.setText(tr("The name {name} is taken on the server. Choose another title.", name=name))
+                return
+            if not data.fits(self.layer.currentLayer(), about):
+                self.said.setText(tr("You have a service named {name}, but its features are of another kind of geometry, so this layer cannot "
+                                     "overwrite it. Choose another title.", name=name))
+                return
+            asked = QMessageBox.question(
+                self, tr("Publish a Layer"), tr("You already have a service named {name}. Overwrite it? You see what changes first.", name=name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if asked != QMessageBox.StandardButton.Yes:
+                return
+            self.over = (taken[0] + "/0", about)
         super().accept()
 
 
@@ -258,6 +285,46 @@ class Update(_Send):
             if asked != QMessageBox.StandardButton.Ok:
                 return
         super().accept()
+
+
+class Overwrite(_Send):
+    """A layer of the server becomes a map layer: its features, its fields and, if wanted, its symbols."""
+
+    def __init__(self, parent, name: str, about: dict, layer=None, selected: bool | None = None, symbols: bool = True) -> None:
+        super().__init__(parent, tr("Overwrite {name}", name=name), tr("Overwrite"), layer, about)
+        self.about, self.name = about, name
+        self.form.addRow(tr("Overwrite with"), self.layer)
+        self.form.addRow("", self.selected)
+        self.symbols.setChecked(symbols)
+        self.box.addWidget(self.symbols)
+        # Enter does not do it: this cannot be undone.
+        self.buttons.button(Button.Ok).setAutoDefault(False)
+        self.buttons.button(Button.Cancel).setDefault(True)
+        self.selected.toggled.connect(self.tell)
+        self.finish()
+        if selected is not None and self.selected.isEnabled():
+            self.selected.setChecked(selected)
+
+    def changed(self, layer) -> None:
+        super().changed(layer)
+        self.tell()
+
+    def tell(self) -> None:
+        """Says what will happen, before it does."""
+        if self.layer.currentLayer() is None:
+            return
+        source = self.source()
+        plan = data.Plan(source, self.about)
+        lines = [tr("Every feature of {name} on the server is deleted, and {n} are written in their place. This cannot be undone.",
+                    name=self.name, n=source.count)]
+        if self.about.get("hasAttachments"):
+            lines.append(tr("Its attachments are deleted too, if there are any."))
+        for words, names in ((tr("New fields: {names}"), [f["name"] for f in plan.add]), (tr("Fields deleted: {names}"), plan.drop),
+                             (tr("Fields that change type: {names}"), [f["name"] for f in plan.retype])):
+            if names:
+                lines.append(words.replace("{names}", ", ".join(names)))
+        lines.append(tr("Its address, its sharing and its title stay as they are."))
+        self.said.setText("\n".join(lines))
 
 
 class Symbols(_Send):

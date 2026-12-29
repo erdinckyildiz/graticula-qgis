@@ -1,8 +1,8 @@
 # Graticula for QGIS
 
 A [QGIS](https://qgis.org) plugin: browse a [Graticula](https://graticula.com) server's content, groups and organization in
-one panel, search them, add services to the map, publish a layer with its symbols and labels, and update a layer that is
-already on the server. It needs QGIS 3.34 or later.
+one panel, search them, add services to the map, publish a layer with its symbols and labels, and overwrite or update a
+layer that is already on the server. It needs QGIS 3.34 or later.
 
 ## Use
 
@@ -17,11 +17,25 @@ already on the server. It needs QGIS 3.34 or later.
 5. To publish, choose **Publish a Layer…** in the panel, or right-click a layer in the **Layers** panel:
    **Graticula > Publish to Graticula…**. Publishing runs in the background and you can cancel it in the task manager.
 6. To change a layer that is on the server, open its service in the panel and right-click the layer:
-   **Update from a Map Layer…** writes features into it, and **Take the Symbols of a Map Layer…** gives it new symbols.
+   **Overwrite…** makes it what a map layer is, **Update from a Map Layer…** writes features into it, and
+   **Take the Symbols of a Map Layer…** gives it new symbols.
 7. A layer that you added from the server can be restyled here and saved back: right-click it in the **Layers** panel,
    **Graticula > Save the Symbols to the Server**.
 
 The servers are also in QGIS's **Browser** panel, with the services directory.
+
+## Overwriting a layer
+
+**Overwrite…** replaces the features, the fields and, if you want, the symbols and labels. The address, the item, the sharing and
+the title stay, so maps that use the layer keep working. The window lists the fields that are added, deleted or change type
+before anything happens. If you publish under a title that you already use, the plugin offers to overwrite that service.
+
+- **All features on the server are deleted, with their attachments.** It cannot be undone.
+- The kind of geometry stays: a point layer cannot become a polygon layer. In a service with several layers, overwrite each one
+  from its own menu.
+- If the new features are not accepted, the layer stays as it was. A field that something on the server still uses is kept, and
+  the message says why.
+- The server does not overwrite a layer that has views, or one that is protected from deletion.
 
 ## Updating a layer
 
@@ -47,7 +61,7 @@ out, and the message names it.
 - Labels of one field are carried, with their font, colour, halo, side and scale range.
 - A server's own map images can draw some class symbols more simply than QGIS does. **Log Messages > Graticula** says which.
 
-Labels, dates and the browser sign-in need a server newer than v2.0.23. An older one still takes the data.
+Symbols, labels, dates and the browser sign-in need a server newer than v2.0.23. An older one still takes the data.
 
 ## Develop
 

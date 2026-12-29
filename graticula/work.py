@@ -135,6 +135,91 @@ def update(portal: Portal, source: data.Source, address: str, mode: str, key: st
     return job
 
 
+def overwrite(portal: Portal, source: data.Source, address: str, drawing) -> Callable:
+    """The job that makes the layer at `address` what `source` is, fields too. Gives {"count", "before", "after", "notes"}.
+
+    The server changes one field at a time, so the order is what keeps the layer whole when a step fails: fields are added
+    first, which harms nothing; then all the features change in one transaction; and only then does anything go.
+    """
+    def job(say, feedback) -> dict:
+        content, count = source.read(None, feedback, say)
+        if not count:
+            raise PortalError(tr("The layer has no features to send."))
+        about = portal.ask(address)
+        plan, notes, losses = data.Plan(source, about), [], []
+        drawn, fixed = data.drawn_with(about), data.kept_by(about)
+        stuck = [f["name"] for f in plan.retype if f["name"].lower() in fixed]
+        if stuck:
+            raise PortalError(tr("The type of {names} changes, but the server's layer uses it for its subtypes or its time. Nothing was changed.",
+                                 names=", ".join(stuck)))
+        redraw = [f["name"] for f in plan.retype if f["name"].lower() in drawn]
+        if drawing is None or isinstance(drawing, str):
+            if redraw:
+                raise PortalError(tr("The type of {names} changes, and the symbols on the server are drawn with it. Send the symbols too. "
+                                     "Nothing was changed.", names=", ".join(redraw)))
+        before = portal.count(address)
+        changing = {f["name"] for f in plan.retype}
+
+        def load(into: dict[str, str]) -> int:
+            how = {"truncateExisting": "true", "fieldMappings": json.dumps([{"name": t, "source": h} for h, t in into.items()])}
+            return portal.append(address, content, how, say, feedback)
+
+        added: list[dict] = []
+        bare = False
+        try:
+            if redraw:  # the symbols let go of the fields; a server that takes no symbols says so here, while all is as it was
+                portal.draw(address, symbols.plain(about.get("geometryType") or ""))
+                bare = True
+            for field in plan.add:
+                portal.define(address, [field], True)
+                added.append(field)
+            written = load({h: t for h, t in plan.into.items() if t not in changing})
+        except PortalError as e:
+            if not e.code and not feedback.isCanceled():  # no answer: the features may be in
+                raise PortalError(tr("The connection was lost while overwriting. Look at the layer on the server, and overwrite it again "
+                                     "if it is not complete. {why}", why=e)) from None
+            for field in added:  # as it was
+                try:
+                    portal.define(address, [{"name": field["name"]}], False)
+                except PortalError:
+                    pass
+            if bare:
+                try:
+                    portal.draw(address, about["drawingInfo"])
+                except PortalError:
+                    pass
+            raise PortalError(tr("Nothing was overwritten: {why}", why=e), e.code) from None
+
+        # From here on the new features are there, so what fails is told and not raised.
+        changed = set()
+        for field in plan.retype:
+            try:
+                portal.define(address, [{"name": field["name"]}], False)
+                portal.define(address, [field], True)
+                changed.add(field["name"])
+            except PortalError as e:
+                notes.append(tr("The type of {name} was not changed, and it is empty: {why}", name=field["name"], why=e))
+        if changed:
+            try:
+                written = load({h: t for h, t in plan.into.items() if t not in changing or t in changed})
+            except PortalError as e:
+                notes.append(tr("{names} changed type but could not be filled: {why}", names=", ".join(sorted(changed)), why=e))
+        if drawing is not None:
+            more, losses = _draw(portal, address, portal.ask(address), source.names(), drawing)
+            notes += more
+        for name in plan.drop:
+            try:
+                portal.define(address, [{"name": name}], False)
+            except PortalError as e:
+                notes.append(tr("The field {name} was kept, and it is empty: {why}", name=name, why=e))
+        if plan.kept:
+            notes.append(tr("Fields that the server fills by itself were not sent: {names}", names=", ".join(plan.kept)))
+        if source.left_out:
+            notes.append(tr("Fields of binary data were left out: {names}", names=", ".join(source.left_out)))
+        return {"count": written, "before": before, "after": portal.count(address), "notes": notes, "losses": losses}
+    return job
+
+
 def draw(portal: Portal, address: str, names: list[str], drawing: tuple[dict, list[str]]) -> Callable:
     """The job that only sends symbols. Here a refusal is the whole outcome, so it is raised."""
     def job(_say, _feedback) -> dict:

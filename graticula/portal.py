@@ -350,6 +350,27 @@ class Portal:
             raise PortalError(tr("The server did not confirm the change."))
         return int(done.get("recordCount") or 0)
 
+    def define(self, layer: str, fields: list[dict], add: bool) -> None:
+        """Adds fields to a hosted layer, or deletes them with what they hold."""
+        what = "addToDefinition" if add else "deleteFromDefinition"
+        address = layer.replace("/rest/services/", "/rest/admin/services/", 1) + "/" + what
+        if self.ask(address, form={what: json.dumps({"fields": fields}), "f": "json"}, wait=120).get("success") is not True:
+            raise PortalError(tr("The server did not confirm the change."))
+
+    def taken(self, service: str) -> tuple[str, str] | None:
+        """The address and the owner of the hosted feature service of this name, or None. The owner is "" when it is not told."""
+        url = f"{self.base}/rest/services/hosted/{quote(service)}/FeatureServer"
+        try:
+            item = self.ask(url, wait=15).get("serviceItemId")
+        except PortalError as e:
+            if e.signed_out or not e.code:
+                raise
+            return None
+        try:
+            return url, self.ask(f"/sharing/rest/content/items/{item}", wait=15).get("owner") or "" if item else ""
+        except PortalError:
+            return url, ""
+
     def draw(self, layer: str, drawing: dict) -> list[str]:
         """Gives a hosted layer its symbols. Returns what the server says it does not draw."""
         address = layer.replace("/rest/services/", "/rest/admin/services/", 1) + "/updateDefinition"

@@ -185,6 +185,46 @@ class Drawing(unittest.TestCase):
         self.assertEqual((there["labelingInfo"], notes), ([], ["labels by a field the server does not have"]))
 
 
+class Overwriting(unittest.TestCase):
+    def layer(self, fields):
+        made = QgsVectorLayer("Point?crs=EPSG:4326&" + "&".join("field=" + f for f in fields), "x", "memory")
+        one = QgsFeature(made.fields())
+        one.setGeometry(QgsGeometry.fromWkt("Point(1 2)"))
+        for i, field in enumerate(made.fields()):
+            one[i] = {"yil": 2020, "ad": "uzun bir ad", "oran": 1.5}.get(field.name())
+        made.dataProvider().addFeatures([one])
+        return made
+
+    def plan(self, fields, there):
+        source = data.Source(self.layer(fields), False)
+        source.read()
+        return data.Plan(source, {"fields": [{"name": n, "type": "esriFieldType" + t, "length": 5} for n, t in there]})
+
+    def test_the_same_fields_change_nothing(self):
+        plan = self.plan(["yil:integer", "oran:double"], [("objectid", "OID"), ("yil", "Integer"), ("oran", "Double"), ("globalid", "GlobalID")])
+        self.assertEqual((plan.add, plan.retype, plan.drop, plan.into), ([], [], [], {"yil": "yil", "oran": "oran"}))
+
+    def test_new_old_and_changed(self):
+        plan = self.plan(["yil:integer", "Yeni Alan:string"], [("yil", "String"), ("eski", "Integer")])
+        self.assertEqual([(f["name"], f["type"], f["alias"]) for f in plan.add], [("yeni_alan", "esriFieldTypeString", "Yeni Alan")])
+        self.assertEqual([(f["name"], f["type"]) for f in plan.retype], [("yil", "esriFieldTypeInteger")])
+        self.assertEqual((plan.drop, plan.into), (["eski"], {"yil": "yil", "Yeni Alan": "yeni_alan"}))
+
+    def test_a_text_that_does_not_fit(self):
+        self.assertEqual([f["name"] for f in self.plan(["ad:string(50)"], [("ad", "String")]).retype], ["ad"])
+
+    def test_what_the_server_fills_stays(self):
+        source = data.Source(self.layer(["created_date:datetime"]), False)
+        plan = data.Plan(source, {"fields": [{"name": "created_date", "type": "esriFieldTypeDate", "editable": False}],
+                                  "editFieldsInfo": {"creationDateField": "created_date"}})
+        self.assertEqual((plan.add, plan.drop, plan.kept), ([], [], ["created_date"]))
+
+    def test_the_fields_that_symbols_read(self):
+        about = {"fields": [{"name": n} for n in ("Tur", "ad", "yas", "kod")], "typeIdField": "kod", "drawingInfo": {
+            "renderer": {"type": "uniqueValue", "field1": "tur"}, "labelingInfo": [{"labelExpression": "[ad]"}]}}
+        self.assertEqual((data.drawn_with(about), data.kept_by(about)), ({"tur", "ad"}, {"kod"}))
+
+
 class Searching(unittest.TestCase):
     def test_plain_words(self):
         self.assertEqual(search.terms("  tren  hatt* "), "tren hatt*")

@@ -388,6 +388,16 @@ def read(layer: QgsVectorLayer) -> tuple[dict, list[str]]:
     return out.drawing(), out.notes
 
 
+def plain(shape: str) -> dict:
+    """One grey symbol that reads no field, for a server layer of this kind of geometry."""
+    line = {"type": "esriSLS", "style": "esriSLSSolid", "color": [90, 90, 90, 255], "width": 0.75}
+    symbol = line if "line" in shape.lower() else {"type": "esriSFS", "style": "esriSFSSolid", "color": [180, 180, 180, 255], "outline": line}
+    if "point" in shape.lower():
+        symbol = {"type": "esriSMS", "style": "esriSMSCircle", "color": [180, 180, 180, 255], "size": 5, "angle": 0, "xoffset": 0, "yoffset": 0,
+                  "outline": line}
+    return {"renderer": {"type": "simple", "symbol": symbol}, "labelingInfo": None}
+
+
 def renamed(drawing: dict, names: dict[str, str]) -> tuple[dict, list[str]]:
     """The drawing with the server's field names; what reads a field that the server has not is taken out and named."""
     renderer, notes = dict(drawing["renderer"]), []

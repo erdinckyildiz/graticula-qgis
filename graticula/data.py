@@ -19,7 +19,12 @@ OWN = {"objectid", "globalid", "geom"}
 NOT_WRITTEN = {"esriFieldTypeOID", "esriFieldTypeGlobalID", "esriFieldTypeGeometry"}
 #: Whole numbers past the first go into a decimal column, which keeps them exact up to the second.
 INT32, EXACT = 2**31 - 1, 2**53
-DATE, DOUBLE, TEXT = "esriFieldTypeDate", "esriFieldTypeDouble", "esriFieldTypeString"
+DATE, DOUBLE, TEXT, WHOLE = "esriFieldTypeDate", "esriFieldTypeDouble", "esriFieldTypeString", "esriFieldTypeInteger"
+BIG = "esriFieldTypeBigInteger"
+#: The server's types that hold what is sent as each of ours without losing any of it. Text goes into the special ones too:
+#: QGIS reads them as text, and a value that is not one is refused before anything is written.
+HOLDS = {WHOLE: {WHOLE, BIG, DOUBLE}, BIG: {BIG}, DOUBLE: {DOUBLE}, DATE: {DATE, "esriFieldTypeDateOnly", "esriFieldTypeTimestampOffset"},
+         TEXT: {TEXT, "esriFieldTypeGUID", "esriFieldTypeDateOnly", "esriFieldTypeTimeOnly", "esriFieldTypeTimestampOffset"}}
 
 
 def service_name(text: str) -> str:
@@ -73,6 +78,8 @@ class Source:
         self.fields = [f for f in layer.fields() if f.type() != QVariant.ByteArray and column_name(f.name()) not in OWN]
         self.left_out = [f.name() for f in layer.fields() if f.type() == QVariant.ByteArray]
         self.types = {f.name(): t for f in self.fields if (t := _type(f))}
+        #: The largest whole number and the longest text in each field, known once the features are read.
+        self.most: dict[str, int] = {}
         self.spatial = layer.isSpatial()
         self.count = layer.selectedFeatureCount() if selected else layer.featureCount()
         self._source = QgsVectorLayerFeatureSource(layer)
@@ -90,6 +97,7 @@ class Source:
         wanted = [f.name() for f in self.fields if keep is None or f.name() in keep]
         keys = [json.dumps(n, ensure_ascii=False) + ":" for n in wanted]
         whole = [i for i, n in enumerate(wanted) if n not in self.types]
+        texts = [i for i, n in enumerate(wanted) if self.types.get(n) == TEXT]
         most = [0] * len(wanted)
         parts, count = [], 0
         for feature in self._source.getFeatures(self._request):
@@ -108,11 +116,15 @@ class Source:
             for i in whole:
                 if given[i] is not None:
                     most[i] = max(most[i], abs(given[i]))
+            for i in texts:
+                if given[i] is not None:
+                    most[i] = max(most[i], len(str(given[i])))
             values = (json.dumps(v, ensure_ascii=False) for v in given)
             parts.append(f'{{"type":"Feature","geometry":{shape},"properties":{{{",".join(k + v for k, v in zip(keys, values))}}}}}')
             count += 1
             if count % 500 == 0 and self.count > 0:
                 say("read", min(1.0, count / self.count))
+        self.most = dict(zip(wanted, most))
         self.types.update({wanted[i]: DOUBLE for i in whole if INT32 < most[i] <= EXACT})
         return ('{"type":"FeatureCollection","features":[' + ",".join(parts) + "]}").encode(), count
 
@@ -129,6 +141,74 @@ def match(names: list[str], about: dict) -> tuple[dict[str, str], list[str]]:
         elif column_name(name) not in OWN:
             lost.append(name)
     return found, lost
+
+
+class Plan:
+    """What overwriting changes in a server layer's fields.
+
+    `add` and `retype` are fields as addToDefinition takes them, `drop` are names on the server, and `into` is where each of
+    QGIS's fields goes. `kept` are those the server fills by itself. Exact once the source is read; before that a whole number
+    or a text that turns out too long for its field is not known.
+    """
+
+    def __init__(self, source: Source, about: dict) -> None:
+        there = {f["name"].lower(): f for f in about.get("fields") or []}
+        self.into, missing = match(source.names(), about)
+        self.add, self.retype, self.kept = [], [], []
+        for field in source.fields:
+            name = field.name()
+            wanted = {"name": column_name(name), "type": source.types.get(name, BIG if source.most.get(name, 0) > EXACT else WHOLE), "alias": field.alias() or name}
+            if name in self.into:
+                old = there[self.into[name].lower()]
+                if not _holds(old, field.typeName(), wanted["type"], source.most.get(name, 0)):
+                    self.retype.append({**wanted, "name": old["name"], "alias": old.get("alias") or wanted["alias"]})
+            elif name in missing:
+                if name.lower() in there or column_name(name) in there:
+                    self.kept.append(name)
+                elif column_name(name) not in (a["name"] for a in self.add):
+                    self.add.append(wanted)
+                    self.into[name] = wanted["name"]
+        tracked = {str(v).lower() for v in (about.get("editFieldsInfo") or {}).values()}
+        filled = {v.lower() for v in self.into.values()} | {column_name(n) for n in source.left_out}
+        self.drop = [f["name"] for key, f in there.items() if key not in filled | tracked | OWN and f.get("type") not in NOT_WRITTEN
+                     and f.get("editable") is not False]
+
+
+def _holds(old: dict, here: str, kind: str, most: int) -> bool:
+    there = old.get("type")
+    if kind == TEXT and there == TEXT:
+        return not old.get("length") or most <= int(old["length"])
+    if there == here and most <= INT32:
+        return True  # the layer came from the server with this type
+    if kind == WHOLE and there == "esriFieldTypeSmallInteger":
+        return most < 2**15
+    if kind == DOUBLE and there == BIG:
+        return most > INT32  # only a whole number is measured
+    return there in HOLDS.get(kind, ())
+
+
+def drawn_with(about: dict) -> set[str]:
+    """The fields that a server layer's symbols and labels read, in small letters. The server deletes none of them."""
+    drawing = about.get("drawingInfo") or {}
+    text = json.dumps([drawing.get("labelingInfo"), drawing.get("renderer")], ensure_ascii=False).lower()
+    named = {f["name"].lower() for f in about.get("fields") or []}
+    return {n for n in named if f'"{n}"' in text or f"[{n}]" in text or f"$feature.{n}" in text or f"$feature['{n}']" in text}
+
+
+def kept_by(about: dict) -> set[str]:
+    """The fields that hold a server layer's subtypes and its time, in small letters."""
+    time = about.get("timeInfo") or {}
+    return {str(v).lower() for v in (about.get("typeIdField"), about.get("subtypeField"), time.get("startTimeField"), time.get("endTimeField")) if v}
+
+
+def shape_of(layer: QgsVectorLayer) -> str:
+    """What a server layer of this layer's features says of its geometry; "" for a table."""
+    return {0: "esriGeometryPoint", 1: "esriGeometryPolyline", 2: "esriGeometryPolygon"}.get(int(layer.geometryType()), "")
+
+
+def fits(layer: QgsVectorLayer, about: dict) -> bool:
+    there = (about.get("geometryType") or "").replace("Multipoint", "Point")
+    return shape_of(layer) == there
 
 
 def published(names: list[str], about: dict) -> dict[str, str]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from qgis.core import Qgis, QgsApplication, QgsMapLayerType, QgsMessageLog, QgsProject, QgsSettings, QgsVectorTileLayer
+from qgis.core import Qgis, QgsApplication, QgsMapLayerType, QgsMessageLog, QgsProject, QgsSettings, QgsVectorLayer, QgsVectorTileLayer
 from qgis.gui import QgsGui
 from qgis.PyQt.QtCore import Qt, QTimer, QUrl
 from qgis.PyQt.QtGui import QDesktopServices, QIcon
@@ -182,6 +182,10 @@ class GraticulaPlugin:
         dialog = dialogs.Publish(self.iface.mainWindow(), layer, server)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.over:
+            self.overwrite(dialog.server.currentData(), dialog.over[0], dialog.title.text().strip(), dialog.over[1],
+                           dialog.layer.currentLayer(), dialog.selected.isChecked(), dialog.symbols.isChecked())
+            return
         self.send(dialog.server.currentData(), dialog.source(), dialog.title.text().strip(), dialog.folder.currentText(),
                   dialog.access.currentData(), dialog.drawing())
 
@@ -222,11 +226,44 @@ class GraticulaPlugin:
 
         work.start(tr("Updating {name}", name=name), work.update(accounts.portal(server), source, address, mode, key, drawing), done)
 
-    def reload(self, address: str) -> None:
-        """Map layers that show this address read it again."""
+    def overwrite(self, server: str, address: str, name: str, about: dict | None = None, layer=None, selected: bool | None = None,
+                  symbols: bool = True) -> None:
+        about = about or self._about(server, address)
+        if about is None:
+            return
+        if "layers" in about or "tables" in about:  # a service: its only layer is meant
+            only = layers.sublayers(about)
+            if len(only) != 1:
+                self.say(tr("{name} has {n} layers. Open it in the panel, and overwrite one from its own menu.", name=name, n=len(only)),
+                         level=Qgis.MessageLevel.Info)
+                return
+            address = f"{address}/{only[0]['id']}"
+            about = self._about(server, address)
+            if about is None:
+                return
+        dialog = dialogs.Overwrite(self.iface.mainWindow(), name, about, layer or self.iface.activeLayer(), selected, symbols)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.replace(server, address, name, dialog.source(), dialog.drawing())
+
+    def replace(self, server: str, address: str, name: str, source, drawing) -> None:
+        def done(made, error) -> None:
+            if error:
+                self.failed(error, server)
+                return
+            self.refresh()
+            self.reload(address, True)
+            self.say(tr("{name} is overwritten. It had {before} features and has {after} now.", name=name, before=made["before"],
+                        after=made["after"]), made)
+
+        work.start(tr("Overwriting {name}", name=name), work.overwrite(accounts.portal(server), source, address, drawing), done)
+
+    def reload(self, address: str, fields: bool = False) -> None:
+        """Map layers that show this address read it again; with `fields` their fields too, and they keep their look here."""
         for layer in QgsProject.instance().mapLayers().values():
             found = layers.service_of(layer)
             if found and address.startswith(found[1]):
+                if fields and isinstance(layer, QgsVectorLayer) and not layer.isEditable():
+                    layer.setDataSource(layer.source(), layer.name(), layer.providerType(), False)
                 layer.reload()
                 layer.triggerRepaint()
 
